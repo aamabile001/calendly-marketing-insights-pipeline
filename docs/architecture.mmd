@@ -1,0 +1,22 @@
+flowchart LR
+    A["Calendly invitee.created webhook"] --> B["API Gateway POST endpoint"]
+    B --> C["Lambda webhook receiver"]
+    C --> D["S3 Bronze: raw webhook JSON"]
+    E["Public S3 spend JSON and file_index.json"] --> F["EventBridge daily schedule"]
+    F --> G["Spend ingestion job"]
+    G --> H["S3 Bronze: raw spend JSON"]
+    D --> I["AWS Glue or EMR Serverless transform"]
+    H --> I
+    I --> J["S3 Silver Delta: invitees and spend"]
+    J --> K["Gold Delta metric tables"]
+    K --> L["Glue Data Catalog / Athena"]
+    K --> M["Streamlit dashboard"]
+    N["GitHub Actions CI/CD"] --> O["Lint, tests, package validation"]
+    O --> C
+    O --> I
+    P["KMS, IAM, Secrets Manager"] --> C
+    P --> D
+    P --> H
+    P --> J
+    P --> K
+

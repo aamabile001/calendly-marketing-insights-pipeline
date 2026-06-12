@@ -1,0 +1,31 @@
+{
+  "aws": {
+    "region": "us-east-1",
+    "kms_key_alias": "alias/calendly-marketing-data"
+  },
+  "storage": {
+    "base_uri": "data/delta",
+    "bronze_webhooks": "bronze/calendly_webhook_events",
+    "bronze_spend": "bronze/marketing_spend",
+    "silver_invitees": "silver/calendly_invitees",
+    "silver_spend": "silver/marketing_spend",
+    "gold_daily_bookings": "gold/daily_bookings_by_source",
+    "gold_cpb": "gold/cost_per_booking",
+    "gold_booking_trends": "gold/booking_trends",
+    "gold_channel_attribution": "gold/channel_attribution",
+    "gold_time_slot_volume": "gold/time_slot_volume",
+    "gold_employee_load": "gold/employee_meeting_load"
+  },
+  "calendly": {
+    "organization_url": "https://api.calendly.com/organizations/8910725e-6409-44dc-ba57-ead6dd48b052",
+    "event_type_to_channel": {
+      "https://api.calendly.com/event_types/d639ecd3-8718-4068-955a-436b10d72c78": "facebook_paid_ads",
+      "https://api.calendly.com/event_types/dbb4ec50-38cd-4bcd-bbff-efb7b5a6f098": "youtube_paid_ads",
+      "https://api.calendly.com/event_types/bb339e98-7a67-4af2-b584-8dbf95564312": "tiktok_paid_ads"
+    }
+  },
+  "spend": {
+    "file_index_url": "https://dea-data-bucket.s3.us-east-1.amazonaws.com/calendly_spend_data/file_index.json",
+    "file_template_url": "https://dea-data-bucket.s3.us-east-1.amazonaws.com/calendly_spend_data/spend_data_{date}.json"
+  }
+}

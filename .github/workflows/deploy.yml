@@ -1,0 +1,90 @@
+name: calendly-marketing-insights-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Deployment environment name
+        required: true
+        default: dev
+      region:
+        description: AWS region
+        required: true
+        default: us-east-1
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      PROJECT_NAME: calendly-mi
+      AWS_REGION: ${{ inputs.region }}
+      ENVIRONMENT: ${{ inputs.environment }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Resolve account and bucket names
+        run: |
+          ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+          echo "ACCOUNT_ID=${ACCOUNT_ID}" >> "$GITHUB_ENV"
+          echo "DATA_LAKE_BUCKET=${PROJECT_NAME}-${ACCOUNT_ID}-${AWS_REGION}-${ENVIRONMENT}-data" >> "$GITHUB_ENV"
+          echo "ARTIFACT_BUCKET=${PROJECT_NAME}-${ACCOUNT_ID}-${AWS_REGION}-${ENVIRONMENT}-artifacts" >> "$GITHUB_ENV"
+          echo "STACK_NAME=${PROJECT_NAME}-${ENVIRONMENT}" >> "$GITHUB_ENV"
+
+      - name: Ensure artifact bucket
+        run: |
+          if ! aws s3api head-bucket --bucket "$ARTIFACT_BUCKET" 2>/dev/null; then
+            aws s3api create-bucket --bucket "$ARTIFACT_BUCKET" --region "$AWS_REGION"
+          fi
+
+      - name: Package artifacts
+        run: |
+          TS="$(date +%Y%m%d%H%M%S)"
+          mkdir -p build
+          (cd src/calendly_pipeline && zip -q ../../build/webhook_lambda_${TS}.zip webhook_lambda.py)
+          (cd src/calendly_pipeline && zip -q ../../build/spend_lambda_${TS}.zip spend_lambda.py)
+          echo "WEBHOOK_KEY=lambda/${PROJECT_NAME}/${ENVIRONMENT}/webhook_lambda_${TS}.zip" >> "$GITHUB_ENV"
+          echo "SPEND_KEY=lambda/${PROJECT_NAME}/${ENVIRONMENT}/spend_lambda_${TS}.zip" >> "$GITHUB_ENV"
+          echo "GLUE_KEY=glue/${PROJECT_NAME}/${ENVIRONMENT}/glue_transform_${TS}.py" >> "$GITHUB_ENV"
+          echo "WEBHOOK_ZIP=build/webhook_lambda_${TS}.zip" >> "$GITHUB_ENV"
+          echo "SPEND_ZIP=build/spend_lambda_${TS}.zip" >> "$GITHUB_ENV"
+
+      - name: Upload artifacts
+        run: |
+          aws s3 cp "$WEBHOOK_ZIP" "s3://${ARTIFACT_BUCKET}/${WEBHOOK_KEY}"
+          aws s3 cp "$SPEND_ZIP" "s3://${ARTIFACT_BUCKET}/${SPEND_KEY}"
+          aws s3 cp scripts/glue_transform.py "s3://${ARTIFACT_BUCKET}/${GLUE_KEY}"
+
+      - name: Deploy CloudFormation
+        run: |
+          aws cloudformation deploy \
+            --template-file infra/cloudformation.yml \
+            --stack-name "$STACK_NAME" \
+            --capabilities CAPABILITY_NAMED_IAM \
+            --region "$AWS_REGION" \
+            --parameter-overrides \
+              ProjectName="$PROJECT_NAME" \
+              Environment="$ENVIRONMENT" \
+              DataLakeBucketName="$DATA_LAKE_BUCKET" \
+              LambdaArtifactBucketName="$ARTIFACT_BUCKET" \
+              WebhookLambdaZipS3Key="$WEBHOOK_KEY" \
+              SpendLambdaZipS3Key="$SPEND_KEY" \
+              GlueScriptS3Key="$GLUE_KEY"
+
+      - name: Show stack outputs
+        run: |
+          aws cloudformation describe-stacks \
+            --stack-name "$STACK_NAME" \
+            --region "$AWS_REGION" \
+            --query "Stacks[0].Outputs" \
+            --output table
+

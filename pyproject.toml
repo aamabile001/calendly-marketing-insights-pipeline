@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "calendly-marketing-insights"
+version = "0.1.0"
+description = "Calendly marketing analytics data pipeline and dashboard"
+requires-python = ">=3.10"
+dependencies = [
+  "boto3>=1.34",
+  "pandas>=2.1",
+  "pyarrow>=14",
+  "python-dotenv>=1.0",
+  "pyyaml>=6.0",
+  "requests>=2.31"
+]
+
+[project.optional-dependencies]
+dashboard = [
+  "plotly>=5.22",
+  "streamlit>=1.35"
+]
+delta = [
+  "deltalake>=0.17",
+  "s3fs>=2024.3"
+]
+dev = [
+  "pytest>=8.0",
+  "ruff>=0.4"
+]
+
+[project.scripts]
+calendly-pipeline = "calendly_pipeline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+

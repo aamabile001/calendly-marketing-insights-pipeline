@@ -1,0 +1,329 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Calendly Marketing Insights AWS data engineering foundation
+
+Parameters:
+  ProjectName:
+    Type: String
+    Default: calendly-marketing-insights
+  Environment:
+    Type: String
+    Default: dev
+  DataLakeBucketName:
+    Type: String
+  LambdaArtifactBucketName:
+    Type: String
+  WebhookLambdaZipS3Key:
+    Type: String
+  SpendLambdaZipS3Key:
+    Type: String
+  GlueScriptS3Key:
+    Type: String
+  WebhookSecret:
+    Type: String
+    Default: ""
+    NoEcho: true
+  SpendFileIndexUrl:
+    Type: String
+    Default: https://dea-data-bucket.s3.us-east-1.amazonaws.com/calendly_spend_data/file_index.json
+  SpendFileTemplateUrl:
+    Type: String
+    Default: https://dea-data-bucket.s3.us-east-1.amazonaws.com/calendly_spend_data/spend_data_{date}.json
+
+Resources:
+  DataLakeKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: KMS key for Calendly marketing data lake
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: EnableAccountRootAdmin
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: "*"
+          - Sid: AllowCodexUserKeyAdministration
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:user/codex-user
+            Action:
+              - kms:Create*
+              - kms:Describe*
+              - kms:Enable*
+              - kms:List*
+              - kms:Put*
+              - kms:Update*
+              - kms:Revoke*
+              - kms:Disable*
+              - kms:Get*
+              - kms:Delete*
+              - kms:TagResource
+              - kms:UntagResource
+              - kms:ScheduleKeyDeletion
+              - kms:CancelKeyDeletion
+            Resource: "*"
+          - Sid: AllowCodexUserDataLakeKeyUsage
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:user/codex-user
+            Action:
+              - kms:Decrypt
+              - kms:DescribeKey
+              - kms:Encrypt
+              - kms:GenerateDataKey
+              - kms:ReEncrypt*
+            Resource: "*"
+
+  DataLakeKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub alias/${ProjectName}-${Environment}
+      TargetKeyId: !Ref DataLakeKey
+
+  DataLakeBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref DataLakeBucketName
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt DataLakeKey.Arn
+      VersioningConfiguration:
+        Status: Enabled
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: bronze-raw-retention
+            Status: Enabled
+            Prefix: bronze/
+            Transitions:
+              - StorageClass: STANDARD_IA
+                TransitionInDays: 30
+
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: !Sub ${ProjectName}_${Environment}
+        Description: Calendly marketing insights Delta Lake catalog
+
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: calendly-data-lake-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt DataLakeBucket.Arn
+                  - !Sub ${DataLakeBucket.Arn}/*
+              - Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                  - kms:DescribeKey
+                Resource: !GetAtt DataLakeKey.Arn
+
+  GlueExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ${ProjectName}-${Environment}-glue-role
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: glue.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSGlueServiceRole
+      Policies:
+        - PolicyName: calendly-glue-data-lake-access
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt DataLakeBucket.Arn
+                  - !Sub ${DataLakeBucket.Arn}/*
+                  - !Sub arn:aws:s3:::${LambdaArtifactBucketName}
+                  - !Sub arn:aws:s3:::${LambdaArtifactBucketName}/*
+              - Effect: Allow
+                Action:
+                  - kms:Encrypt
+                  - kms:Decrypt
+                  - kms:GenerateDataKey
+                  - kms:DescribeKey
+                Resource: !GetAtt DataLakeKey.Arn
+
+  WebhookLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ProjectName}-${Environment}-webhook
+      Runtime: python3.12
+      Handler: webhook_lambda.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref LambdaArtifactBucketName
+        S3Key: !Ref WebhookLambdaZipS3Key
+      Environment:
+        Variables:
+          BRONZE_BUCKET: !Ref DataLakeBucket
+          BRONZE_PREFIX: bronze/calendly_webhook_events
+          KMS_KEY_ID: !GetAtt DataLakeKey.Arn
+          WEBHOOK_SECRET: !Ref WebhookSecret
+
+  WebhookFunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      AuthType: NONE
+      TargetFunctionArn: !Ref WebhookLambda
+
+  WebhookFunctionUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WebhookLambda
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  SpendIngestionLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub ${ProjectName}-${Environment}-spend-ingestion
+      Runtime: python3.12
+      Handler: spend_lambda.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 120
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref LambdaArtifactBucketName
+        S3Key: !Ref SpendLambdaZipS3Key
+      Environment:
+        Variables:
+          BRONZE_BUCKET: !Ref DataLakeBucket
+          BRONZE_PREFIX: bronze/marketing_spend
+          KMS_KEY_ID: !GetAtt DataLakeKey.Arn
+          SPEND_FILE_INDEX_URL: !Ref SpendFileIndexUrl
+          SPEND_FILE_TEMPLATE_URL: !Ref SpendFileTemplateUrl
+
+  SpendScheduleRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Daily spend ingestion after source file availability window
+      ScheduleExpression: cron(15 11 * * ? *)
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt SpendIngestionLambda.Arn
+          Id: SpendIngestionLambda
+
+  SpendSchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref SpendIngestionLambda
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt SpendScheduleRule.Arn
+
+  TransformGlueJob:
+    Type: AWS::Glue::Job
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-transform
+      Description: Transform Calendly Bronze data into Silver and Gold Delta Lake tables
+      Role: !GetAtt GlueExecutionRole.Arn
+      GlueVersion: "4.0"
+      WorkerType: G.1X
+      NumberOfWorkers: 2
+      ExecutionProperty:
+        MaxConcurrentRuns: 1
+      Command:
+        Name: glueetl
+        PythonVersion: "3"
+        ScriptLocation: !Sub s3://${LambdaArtifactBucketName}/${GlueScriptS3Key}
+      DefaultArguments:
+        "--job-language": python
+        "--datalake-formats": delta
+        "--enable-glue-datacatalog": "true"
+        "--enable-metrics": "true"
+        "--enable-continuous-cloudwatch-log": "true"
+        "--TempDir": !Sub s3://${LambdaArtifactBucketName}/glue-temp/${ProjectName}/${Environment}/
+        "--DATA_LAKE_BUCKET": !Ref DataLakeBucket
+        "--DATABASE_NAME": !Ref GlueDatabase
+
+  TransformGlueTrigger:
+    Type: AWS::Glue::Trigger
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-daily-transform
+      Type: SCHEDULED
+      Description: Daily transform job after spend ingestion
+      Schedule: cron(45 11 * * ? *)
+      StartOnCreation: true
+      Actions:
+        - JobName: !Ref TransformGlueJob
+
+  WebhookApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub ${ProjectName}-${Environment}-webhook-api
+      ProtocolType: HTTP
+      RouteKey: POST /calendly/webhook
+      Target: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WebhookLambda.Arn}/invocations
+
+  WebhookLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref WebhookLambda
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${WebhookApi}/*/*/calendly/webhook
+
+Outputs:
+  DataLakeBucketName:
+    Value: !Ref DataLakeBucket
+  KmsKeyArn:
+    Value: !GetAtt DataLakeKey.Arn
+  GlueDatabaseName:
+    Value: !Ref GlueDatabase
+  WebhookEndpoint:
+    Value: !Sub ${WebhookApi.ApiEndpoint}/calendly/webhook
+  WebhookFunctionUrl:
+    Value: !GetAtt WebhookFunctionUrl.FunctionUrl
+  SpendIngestionFunction:
+    Value: !Ref SpendIngestionLambda
+  WebhookFunction:
+    Value: !Ref WebhookLambda
+  TransformGlueJobName:
+    Value: !Ref TransformGlueJob
+  TransformGlueTriggerName:
+    Value: !Ref TransformGlueTrigger
